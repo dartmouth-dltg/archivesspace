@@ -50,7 +50,7 @@ def start_server(port, *webapps)
   connector.port = port
   server.add_connector(connector)
 
-  contexts = webapps.map do |webapp|
+  contexts = webapps.filter_map do |webapp|
     if webapp[:war]
       # Jetty 12 EE8 environment (javax.servlet 4, needed by jruby-rack).
       context = org.eclipse.jetty.ee8.webapp.WebAppContext.new
@@ -70,6 +70,7 @@ def start_server(port, *webapps)
 
         handler
       end
+      next if handlers.empty?
 
       ctx = org.eclipse.jetty.server.handler.ContextHandler.new(webapp[:path])
       ctx.handler = org.eclipse.jetty.server.Handler::Sequence.new(handlers)
@@ -214,19 +215,20 @@ def stop_server(uri)
   puts "Stopping : #{uri.to_s}"
 
   shutdown_uri = uri.clone
-  shutdown_uri.path = "/xkcd/shutdown"
-  response = ASHTTP.post_form(shutdown_uri, 'token' => generate_secret_for("jetty_shutdown"))
+  shutdown_uri.path = "#{AppConfig[:jetty_shutdown_path]}/shutdown"
+  # Jetty 12's ShutdownHandler reads the token from the query string only
+  shutdown_uri.query = URI.encode_www_form('token' => generate_secret_for("jetty_shutdown"))
+  response = ASHTTP.post_form(shutdown_uri, {})
 
-  if response.code != 404
-    #now we check to see if indeed the server has shutdown. should return an
-    #connection error.
-    ASHTTP.get(uri)
-
-    puts "Jetty Shutdown error on #{uri.to_s}"
-    puts "Shutdown returned: #{response.code}"
-    puts "#{response.body}"
-  else
+  case response.code
+  when '200'
+    puts "#{uri} shutting down"
+  when '404'
     puts "Jetty Shutdown handler does not exist"
+  else
+    puts "Jetty Shutdown error on #{uri}"
+    puts "Shutdown returned: #{response.code}"
+    puts response.body
   end
 rescue Errno::ECONNREFUSED, SocketError, EOFError => se
   # A little odd, but when jetty shutdowns it just shutsdown and no response is
@@ -247,6 +249,7 @@ def stop
     stop_server(URI(AppConfig[:public_url])) if AppConfig[:enable_public]
     stop_server(URI(AppConfig[:docs_url])) if AppConfig[:enable_docs]
     stop_server(URI(AppConfig[:indexer_url])) if AppConfig[:enable_indexer]
+    stop_server(URI(AppConfig[:oai_url])) if AppConfig[:enable_oai]
     stop_server(URI(AppConfig[:backend_url])) if AppConfig[:enable_backend]
     pid_file = File.join(AppConfig[:data_directory], ".archivesspace.pid" )
     FileUtils.rm(pid_file) if File.exist?(pid_file)
